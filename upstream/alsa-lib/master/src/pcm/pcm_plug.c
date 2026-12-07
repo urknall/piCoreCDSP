@@ -411,7 +411,9 @@ static int snd_pcm_plug_change_channels(snd_pcm_t *pcm, snd_pcm_t **new, snd_pcm
 	tt_ssize = slv->channels;
 	tt_cused = clt->channels;
 	tt_sused = slv->channels;
-	ttable = alloca(tt_cused * tt_sused * sizeof(*ttable));
+	ttable = calloc(tt_cused * tt_sused, sizeof(*ttable));
+	if (ttable == NULL)
+		return -ENOMEM;
 	if (plug->ttable) {	/* expand or shrink table */
 		unsigned int c = 0, s = 0;
 		for (c = 0; c < tt_cused; c++) {
@@ -428,12 +430,9 @@ static int snd_pcm_plug_change_channels(snd_pcm_t *pcm, snd_pcm_t **new, snd_pcm
 		}
 		plug->ttable_ok = 1;
 	} else {
-		unsigned int k;
 		unsigned int c = 0, s = 0;
 		enum snd_pcm_plug_route_policy rpolicy = plug->route_policy;
 		int n;
-		for (k = 0; k < tt_cused * tt_sused; ++k)
-			ttable[k] = 0;
 		if (rpolicy == PLUG_ROUTE_POLICY_DEFAULT) {
 			rpolicy = PLUG_ROUTE_POLICY_COPY;
 			/* it's hack for mono conversion */
@@ -489,6 +488,7 @@ static int snd_pcm_plug_change_channels(snd_pcm_t *pcm, snd_pcm_t **new, snd_pcm
 		}
 	}
 	err = snd_pcm_route_open(new, NULL, slv->format, (int) slv->channels, ttable, tt_ssize, tt_cused, tt_sused, plug->gen.slave, plug->gen.slave != plug->req_slave);
+	free(ttable);
 	if (err < 0)
 		return err;
 	slv->channels = clt->channels;
@@ -726,8 +726,8 @@ static int snd_pcm_plug_hw_refine_cprepare(snd_pcm_t *pcm ATTRIBUTE_UNUSED, snd_
 	err = snd_pcm_hw_param_get_min(params, SND_PCM_HW_PARAM_RATE, &rate_min, NULL);
 	if (err < 0)
 		return err;
-	if (rate_min < 4000) {
-		_snd_pcm_hw_param_set_min(params, SND_PCM_HW_PARAM_RATE, 4000, 0);
+	if (rate_min < SND_PCM_LIMIT_RATE_MIN) {
+		_snd_pcm_hw_param_set_min(params, SND_PCM_HW_PARAM_RATE, SND_PCM_LIMIT_RATE_MIN, 0);
 		if (snd_pcm_hw_param_empty(params, SND_PCM_HW_PARAM_RATE))
 			return -EINVAL;
 	}
@@ -735,8 +735,8 @@ static int snd_pcm_plug_hw_refine_cprepare(snd_pcm_t *pcm ATTRIBUTE_UNUSED, snd_
 	err = snd_pcm_hw_param_get_max(params, SND_PCM_HW_PARAM_CHANNELS, &channels_max, NULL);
 	if (err < 0)
 		return err;
-	if (channels_max > 10000) {
-		_snd_pcm_hw_param_set_max(params, SND_PCM_HW_PARAM_CHANNELS, 10000, 0);
+	if (channels_max > SND_PCM_LIMIT_CHANNELS_MAX) {
+		_snd_pcm_hw_param_set_max(params, SND_PCM_HW_PARAM_CHANNELS, SND_PCM_LIMIT_CHANNELS_MAX, 0);
 		if (snd_pcm_hw_param_empty(params, SND_PCM_HW_PARAM_CHANNELS))
 			return -EINVAL;
 	}

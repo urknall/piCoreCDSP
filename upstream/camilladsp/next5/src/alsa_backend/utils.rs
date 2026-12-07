@@ -28,7 +28,7 @@ use parking_lot::RwLock;
 use std::ffi::CString;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ProcessingParameters;
 
@@ -54,6 +54,8 @@ pub struct CaptureParams {
     pub samplerate: usize,
     pub capture_samplerate: usize,
     pub async_src: bool,
+    /// Rate adjust is enabled, and needs to know when each chunk was captured.
+    pub rate_adjust: bool,
     pub capture_status: Arc<RwLock<CaptureStatus>>,
     pub stop_on_rate_change: bool,
     pub rate_measure_interval: f32,
@@ -69,8 +71,10 @@ pub struct PlaybackParams {
     pub target_level: usize,
     pub adjust_period: f32,
     pub adjust_enabled: bool,
+    pub trim_backlog: bool,
     pub sample_format: BinarySampleFormat,
     pub playback_status: Arc<RwLock<PlaybackStatus>>,
+    pub processing_params: Arc<ProcessingParameters>,
     pub bytes_per_frame: usize,
     pub samplerate: usize,
     pub chunksize: usize,
@@ -309,6 +313,68 @@ pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> 
     Ok(())
 }
 
+/// Make sure a capture device is running.
+/// Recover it after an overrun or a suspend, and start it if it is not running.
+pub fn ensure_capture_running(pcmdevice: &alsa::PCM) -> Res<()> {
+    let capture_state = pcmdevice.state_raw();
+    if capture_state == alsa_sys::SND_PCM_STATE_XRUN as i32 {
+        warn!("Prepare capture device");
+        restart_capture_pcm(pcmdevice)
+    } else if capture_state == alsa_sys::SND_PCM_STATE_SUSPENDED as i32 {
+        resume_capture_pcm(pcmdevice)
+    } else if capture_state < 0 {
+        // This should never happen but sometimes does anyway,
+        // for example if a USB device is unplugged.
+        error!(
+            "Alsa snd_pcm_state() of capture device returned an unexpected error: {capture_state}"
+        );
+        Err(Box::new(Errno::from_raw(-capture_state)))
+    } else if capture_state != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        debug!(
+            "Starting capture from state: {}",
+            state_desc(capture_state as u32)
+        );
+        pcmdevice.start()?;
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// Prepare a capture device after an overrun and start it again.
+/// A prepared capture device does not start by itself before it is read,
+/// and polling it just times out, so it must be started explicitly.
+pub fn restart_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    trace!("snd_pcm_prepare");
+    pcmdevice.prepare()?;
+    pcmdevice.start()?;
+    Ok(())
+}
+
+/// Resume a suspended capture device, and start it again unless the resume already did.
+pub fn resume_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    recover_suspended_pcm(pcmdevice, "Capture")?;
+    if pcmdevice.state_raw() != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        pcmdevice.start()?;
+    }
+    Ok(())
+}
+
+/// When the capture device captured the last frame read from it so far.
+/// That is now, less the frames it has captured since, which are waiting to be read.
+/// Gives now if the device can not tell.
+pub fn capture_time(pcmdevice: &alsa::PCM, samplerate: usize) -> Instant {
+    let now = Instant::now();
+    pcmdevice
+        .avail()
+        .ok()
+        .filter(|avail| *avail > 0)
+        .and_then(|avail| {
+            now.checked_sub(Duration::from_secs_f64(avail as f64 / samplerate as f64))
+        })
+        .unwrap_or(now)
+}
+
 pub fn list_samplerates(hwp: &HwParams) -> Res<SupportedValues> {
     let min_rate = hwp.get_rate_min()?;
     let max_rate = hwp.get_rate_max()?;
@@ -469,7 +535,11 @@ pub struct ElemData<'a> {
     numid: u32,
 }
 
-impl ElemData<'_> {
+impl<'a> ElemData<'a> {
+    pub fn into_element(self) -> Elem<'a> {
+        self.element
+    }
+
     pub fn read_as_int(&self) -> Option<i32> {
         self.element
             .read()

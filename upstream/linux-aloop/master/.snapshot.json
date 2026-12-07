@@ -2,7 +2,7 @@
   "source_id": "linux-aloop-master",
   "repo": "torvalds/linux",
   "ref": "master",
-  "sha": "8d3ae59288f1e7d58d76558a6ee96d533bc5019f",
-  "fetched_at": "2026-08-17T07:12:00.570021+00:00",
+  "sha": "292ac9b693fa0ccb541abb54c60a8507507ce364",
+  "fetched_at": "2026-12-07T03:11:56.661815+00:00",
   "files": []
 }
