@@ -17,18 +17,19 @@
 use crate::config::{AlsaSampleFormat, BinarySampleFormat};
 use crate::{CaptureStatus, PlaybackStatus, Res, StatusMessage};
 use alsa::card::Iter;
-use alsa::ctl::{Ctl, DeviceIter, ElemId, ElemIface, ElemType, ElemValue};
+use alsa::ctl::{Ctl, ElemId, ElemIface, ElemType, ElemValue, PcmDeviceIter};
 use alsa::device_name::HintIter;
 use alsa::hctl::{Elem, HCtl};
-use alsa::pcm::{Format, HwParams};
+use alsa::pcm::{Format, Frames, HwParams, State};
 use alsa::{Card, Direction};
 use alsa_sys;
 use nix::errno::Errno;
 use parking_lot::RwLock;
 use std::ffi::CString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ProcessingParameters;
 
@@ -54,6 +55,8 @@ pub struct CaptureParams {
     pub samplerate: usize,
     pub capture_samplerate: usize,
     pub async_src: bool,
+    /// Rate adjust is enabled, and needs to know when each chunk was captured.
+    pub rate_adjust: bool,
     pub capture_status: Arc<RwLock<CaptureStatus>>,
     pub stop_on_rate_change: bool,
     pub rate_measure_interval: f32,
@@ -69,8 +72,10 @@ pub struct PlaybackParams {
     pub target_level: usize,
     pub adjust_period: f32,
     pub adjust_enabled: bool,
+    pub trim_backlog: bool,
     pub sample_format: BinarySampleFormat,
     pub playback_status: Arc<RwLock<PlaybackStatus>>,
+    pub processing_params: Arc<ProcessingParameters>,
     pub bytes_per_frame: usize,
     pub samplerate: usize,
     pub chunksize: usize,
@@ -97,9 +102,10 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
     let cardinfo = ctl.card_info()?;
     let card_id = cardinfo.get_id()?;
     let card_name = cardinfo.get_name()?;
-    for device in DeviceIter::new(&ctl) {
+    for device in PcmDeviceIter::new(&ctl) {
+        let device = device?;
         // Read info from Ctl
-        let pcm_info = ctl.pcm_info(device as u32, 0, dir)?;
+        let pcm_info = ctl.pcm_info(device, 0, dir)?;
 
         // Read PCM name
         let pcm_name = pcm_info.get_name()?.to_string();
@@ -107,7 +113,7 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
         // Loop through subdevices and get their names
         let subdevs = pcm_info.get_subdevices_count();
         for subdev in 0..subdevs {
-            let pcm_info = ctl.pcm_info(device as u32, subdev, dir)?;
+            let pcm_info = ctl.pcm_info(device, subdev, dir)?;
             // Build the full device id
             let subdevice_id = format!("hw:{card_id},{device},{subdev}").to_string();
 
@@ -276,6 +282,50 @@ pub fn state_desc(state: u32) -> String {
     }
 }
 
+/// The playback error for a stream that ends while the device is stalled.
+/// What is left in the buffer is never played, so the stream did not end normally.
+pub const STALLED_AT_END_OF_STREAM: &str =
+    "Playback device was stalled at the end of the stream, the end was not played";
+
+/// A non-blocking drain can return EAGAIN while the device still has audio to play.
+pub fn drain_playback(pcmdevice: &alsa::PCM, samplerate: usize, cancelled: &AtomicBool) -> Res<()> {
+    let (buffer_frames, _) = pcmdevice.get_params()?;
+    let timeout = Duration::from_secs_f64(buffer_frames as f64 / samplerate as f64)
+        + Duration::from_millis(200);
+    let mut last_progress = Instant::now();
+    let mut lowest_delay = Frames::MAX;
+    while !cancelled.load(Ordering::Relaxed) && !crate::SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+        let status = pcmdevice.status()?;
+        let state = status.get_state();
+        if state == State::Setup {
+            return Ok(());
+        }
+        if state != State::Draining {
+            match pcmdevice.drain() {
+                Err(err) if err.errno() == Errno::EAGAIN as i32 => (),
+                result => return result.map_err(Into::into),
+            }
+            // Non-blocking dshare stays prepared if empty, or underruns after its last frame.
+            if matches!(state, State::Prepared | State::XRun)
+                && status.get_avail() >= buffer_frames as Frames
+            {
+                return Ok(());
+            }
+        }
+        // The actual playback clock can run slower than the configured rate.
+        let delay = status.get_delay();
+        if matches!(state, State::Running | State::Draining) && delay < lowest_delay {
+            lowest_delay = delay;
+            last_progress = Instant::now();
+        }
+        if last_progress.elapsed() >= timeout {
+            return Err("Timed out draining Alsa playback".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> {
     warn!("{direction}: device is suspended, trying to resume");
 
@@ -307,6 +357,68 @@ pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> 
 
     pcmdevice.prepare()?;
     Ok(())
+}
+
+/// Make sure a capture device is running.
+/// Recover it after an overrun or a suspend, and start it if it is not running.
+pub fn ensure_capture_running(pcmdevice: &alsa::PCM) -> Res<()> {
+    let capture_state = pcmdevice.state_raw();
+    if capture_state == alsa_sys::SND_PCM_STATE_XRUN as i32 {
+        warn!("Prepare capture device");
+        restart_capture_pcm(pcmdevice)
+    } else if capture_state == alsa_sys::SND_PCM_STATE_SUSPENDED as i32 {
+        resume_capture_pcm(pcmdevice)
+    } else if capture_state < 0 {
+        // This should never happen but sometimes does anyway,
+        // for example if a USB device is unplugged.
+        error!(
+            "Alsa snd_pcm_state() of capture device returned an unexpected error: {capture_state}"
+        );
+        Err(Box::new(Errno::from_raw(-capture_state)))
+    } else if capture_state != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        debug!(
+            "Starting capture from state: {}",
+            state_desc(capture_state as u32)
+        );
+        pcmdevice.start()?;
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// Prepare a capture device after an overrun and start it again.
+/// A prepared capture device does not start by itself before it is read,
+/// and polling it just times out, so it must be started explicitly.
+pub fn restart_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    trace!("snd_pcm_prepare");
+    pcmdevice.prepare()?;
+    pcmdevice.start()?;
+    Ok(())
+}
+
+/// Resume a suspended capture device, and start it again unless the resume already did.
+pub fn resume_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    recover_suspended_pcm(pcmdevice, "Capture")?;
+    if pcmdevice.state_raw() != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        pcmdevice.start()?;
+    }
+    Ok(())
+}
+
+/// When the capture device captured the last frame read from it so far.
+/// That is now, less the frames it has captured since, which are waiting to be read.
+/// Gives now if the device can not tell.
+pub fn capture_time(pcmdevice: &alsa::PCM, samplerate: usize) -> Instant {
+    let now = Instant::now();
+    pcmdevice
+        .avail()
+        .ok()
+        .filter(|avail| *avail > 0)
+        .and_then(|avail| {
+            now.checked_sub(Duration::from_secs_f64(avail as f64 / samplerate as f64))
+        })
+        .unwrap_or(now)
 }
 
 pub fn list_samplerates(hwp: &HwParams) -> Res<SupportedValues> {
@@ -469,7 +581,11 @@ pub struct ElemData<'a> {
     numid: u32,
 }
 
-impl ElemData<'_> {
+impl<'a> ElemData<'a> {
+    pub fn into_element(self) -> Elem<'a> {
+        self.element
+    }
+
     pub fn read_as_int(&self) -> Option<i32> {
         self.element
             .read()
