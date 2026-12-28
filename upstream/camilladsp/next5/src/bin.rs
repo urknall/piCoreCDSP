@@ -17,57 +17,99 @@
 #[macro_use]
 extern crate log;
 
-use clap::{Arg, ArgAction, Command, crate_authors, crate_description, crate_name, crate_version};
+use clap::{Arg, ArgAction, Command, crate_authors, crate_description, crate_version};
 use git_version::git_version;
-#[cfg(feature = "websocket")]
+use std::io::IsTerminal;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-use flexi_logger::DeferredNow;
-use log::Record;
+use dont_stop_me_now::{Builder, FileOptions, Format, Line, LocalTime, TimeFormat};
+use log::{Level, LevelFilter};
 
-use camillalib::config;
-use camillalib::engine::{EXIT_BAD_CONFIG, EXIT_OK, EngineConfig, run_engine};
-use camillalib::statefile;
-use camillalib::{ProcessingParameters, list_supported_devices};
+use camilladsp::config;
+use camilladsp::engine::{EXIT_BAD_CONFIG, EXIT_OK, EngineConfig, run_engine};
+use camilladsp::statefile;
+use camilladsp::{ProcessingParameters, list_supported_devices};
 
 const GIT_HASH: &str = git_version!(fallback = "unknown");
+// Display name. The package name from crate_name!() is the lowercase "camilladsp".
+const APP_NAME: &str = "CamillaDSP";
 
-// Customized version of `colored_opt_format` from flexi_logger.
-fn custom_colored_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    let level = record.level();
+// The format for log files, and for stderr when it is not a terminal:
+// `2026-12-16 14:03:27.123456 WARN  [camilladsp::module] <src/module.rs:42> message`
+const LOG_FORMAT: Format = Format {
+    time: TimeFormat::Local,
+    level: true,
+    module_path: true,
+    location: true,
+};
+
+// The same as `LOG_FORMAT`, with the level coloured for a terminal.
+fn colored_log_format(w: &mut dyn std::io::Write, line: &Line) -> std::io::Result<()> {
+    const RESET: &str = "\x1b[0m";
+    // Colours from the 256-colour palette, with info left uncoloured.
+    let color = match line.level {
+        Level::Error => "\x1b[38;5;196m",
+        Level::Warn => "\x1b[38;5;208m",
+        Level::Info => "",
+        Level::Debug => "\x1b[38;5;27m",
+        Level::Trace => "\x1b[38;5;8m",
+    };
     write!(
         w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
-        flexi_logger::style(level).paint(level.to_string()),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        record.args()
-    )
+        "{} {color}{:<5}{RESET} [{}] ",
+        LocalTime(line.time),
+        line.level,
+        line.module_path.unwrap_or("?"),
+    )?;
+    match (line.file, line.line) {
+        (Some(file), Some(nbr)) => write!(w, "<{file}:{nbr}> ")?,
+        (Some(file), None) => write!(w, "<{file}> ")?,
+        (None, _) => {}
+    }
+    w.write_all(line.message.as_bytes())?;
+    if line.truncated {
+        w.write_all(b" [cut off]")?;
+    }
+    Ok(())
 }
 
-// Customized version of `opt_format` from flexi_logger.
-pub fn custom_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    write!(
-        w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
-        record.level(),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        record.args()
-    )
+// Windows consoles only interpret ANSI colour codes once virtual terminal processing is enabled.
+#[cfg(windows)]
+fn enable_ansi_colors() {
+    use windows::Win32::System::Console::{
+        CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle,
+        STD_ERROR_HANDLE, SetConsoleMode,
+    };
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_ERROR_HANDLE) {
+            let mut mode = CONSOLE_MODE::default();
+            if GetConsoleMode(handle, &mut mode).is_ok() {
+                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_ansi_colors() {}
+
+// Parses a log specification such as `info, camilladsp::wasapi_backend=trace`.
+// The bare level applies to all modules not listed, and is `info` when left out.
+fn parse_log_spec(spec: &str) -> Result<(LevelFilter, Vec<(String, LevelFilter)>), String> {
+    let invalid = |part: &str| format!("invalid part '{part}'");
+    let mut level = LevelFilter::Info;
+    let mut modules = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some((module, module_level)) => {
+                let module_level = module_level.trim().parse().map_err(|_| invalid(part))?;
+                modules.push((module.trim().to_string(), module_level));
+            }
+            None => level = part.parse().map_err(|_| invalid(part))?,
+        }
+    }
+    Ok((level, modules))
 }
 
 fn parse_gain_value(v: &str) -> Result<f32, String> {
@@ -81,16 +123,17 @@ fn parse_gain_value(v: &str) -> Result<f32, String> {
 
 fn main_process() -> i32 {
     let mut features = Vec::new();
-    if cfg!(feature = "websocket") {
-        features.push("websocket");
-    }
     if cfg!(feature = "secure-websocket") {
         features.push("secure-websocket");
     }
     if cfg!(feature = "debug") {
         features.push("debug");
     }
-    let featurelist = format!("Built with features: {}", features.join(", "));
+    let featurelist = if features.is_empty() {
+        "Built with features: none".to_string()
+    } else {
+        format!("Built with features: {}", features.join(", "))
+    };
 
     // The sample precision is a rustc cfg rather than a Cargo feature, so it is
     // reported separately to avoid implying it can be selected with --features.
@@ -101,18 +144,14 @@ fn main_process() -> i32 {
     let playback_types = format!("Playback: {}", pb_types.join(", "));
     let capture_types = format!("Capture: {}", cap_types.join(", "));
 
-    let license_notice = if cfg!(feature = "asio-backend") {
-        "License: GPLv3 only (built with ASIO backend)".to_string()
-    } else {
-        "License: GPLv3 or MPL-2.0".to_string()
-    };
+    let license_notice = "License: GPLv3 or MPL-2.0".to_string();
 
     let version_with_hash: &'static str =
         Box::leak(format!("{} ({})", crate_version!(), GIT_HASH).into_boxed_str());
 
     let longabout = format!(
         "{} v{} ({})\n{}\n{}\n\n{}\n\n{}\n{}\n\nSupported device types:\n{}\n{}",
-        crate_name!(),
+        APP_NAME,
         crate_version!(),
         GIT_HASH,
         crate_authors!(),
@@ -124,7 +163,7 @@ fn main_process() -> i32 {
         playback_types
     );
 
-    let clapapp = Command::new("CamillaDSP")
+    let clapapp = Command::new(APP_NAME)
         .version(version_with_hash)
         .about(longabout)
         .author(crate_authors!())
@@ -342,9 +381,7 @@ fn main_process() -> i32 {
                     "F64_LE",
                 ])
                 .help("Override sample format of capture device in config"),
-        );
-    #[cfg(feature = "websocket")]
-    let clapapp = clapapp
+        )
         .arg(
             Arg::new("port")
                 .help("Port for websocket server")
@@ -426,44 +463,39 @@ fn main_process() -> i32 {
         loglevel = spec;
     }
 
-    let logger = if let Some(logfile) = matches.get_one::<String>("logfile") {
+    let (level, modules) =
+        parse_log_spec(loglevel).expect("The provided logger specification is invalid");
+    let mut logger = Builder::new(level);
+    for (module, module_level) in &modules {
+        logger = logger.module_level(module, *module_level);
+    }
+    if let Some(logfile) = matches.get_one::<String>("logfile") {
         let mut path = PathBuf::from(logfile);
         if !path.is_absolute() {
             let mut fullpath = std::env::current_dir().unwrap();
             fullpath.push(path);
             path = fullpath;
         }
-        let mut logger = flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_logger_format)
-            .log_to_file(flexi_logger::FileSpec::try_from(path).unwrap())
-            .write_mode(flexi_logger::WriteMode::Async);
-
-        let cleanup = if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
-            flexi_logger::Cleanup::KeepLogFiles(*keep_nbr as usize)
-        } else {
-            flexi_logger::Cleanup::Never
-        };
-
+        // With rotation the file is appended to, so the log of the previous run is kept until
+        // it is rotated. Without rotation it starts over.
+        let mut options = FileOptions::new(path);
         if let Some(rotate_size) = matches.get_one::<u32>("log_rotate_size") {
-            logger = logger.rotate(
-                flexi_logger::Criterion::Size(*rotate_size as u64),
-                flexi_logger::Naming::Timestamps,
-                cleanup,
-            );
+            options = options.rotate_size(*rotate_size as u64);
+            if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
+                options = options.keep(*keep_nbr as usize);
+            }
+        } else {
+            options = options.append(false);
         }
-
-        logger.start().unwrap()
+        logger = logger.file(options).format(LOG_FORMAT);
+    } else if std::io::stderr().is_terminal() {
+        enable_ansi_colors();
+        logger = logger.format_fn(colored_log_format);
     } else {
-        flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_colored_logger_format)
-            .set_palette("196;208;-;27;8".to_string())
-            .log_to_stderr()
-            .write_mode(flexi_logger::WriteMode::Async)
-            .start()
-            .unwrap()
-    };
+        logger = logger.format(LOG_FORMAT);
+    }
+    // Dropping the handle on return from this function writes out the queued messages.
+    let _logger = logger.start().unwrap();
     info!("CamillaDSP version {} ({})", crate_version!(), GIT_HASH);
     info!(
         "Running on {}, {}",
@@ -491,7 +523,7 @@ fn main_process() -> i32 {
 
     let mut initial_volumes = if let Some(s) = &state {
         debug!("Using statefile for initial volume");
-        s.volume
+        s.volumes()
     } else {
         debug!("Using default initial volume");
         [
@@ -590,15 +622,15 @@ fn main_process() -> i32 {
 
     // All state variables are prepared, save to the statefile if needed
     if let Some(fname) = &statefilename {
-        let state_to_save = statefile::State {
-            config_path: configname.clone(),
-            volume: initial_volumes,
-            mute: initial_mutes,
-        };
-        if state.is_none() || state.map(|s| s != state_to_save).unwrap_or(false) {
-            statefile::save_state_to_file(fname, &state_to_save);
-        } else {
-            debug!("No change to state from {fname}, not overwriting.");
+        match statefile::State::new(configname.clone(), initial_mutes, initial_volumes) {
+            Ok(state_to_save) => {
+                if state.is_none() || state.map(|s| s != state_to_save).unwrap_or(false) {
+                    statefile::save_state_to_file(fname, &state_to_save);
+                } else {
+                    debug!("No change to state from {fname}, not overwriting.");
+                }
+            }
+            Err(err) => error!("Not saving state to '{fname}', error: {err}"),
         }
     }
 
@@ -608,9 +640,7 @@ fn main_process() -> i32 {
         initial_volumes,
         initial_mutes,
         wait: matches.get_flag("wait"),
-        #[cfg(feature = "websocket")]
         ws_port: matches.get_one::<usize>("port").copied(),
-        #[cfg(feature = "websocket")]
         ws_address: matches
             .get_one::<String>("address")
             .cloned()
@@ -621,9 +651,42 @@ fn main_process() -> i32 {
         ws_pass: matches.get_one::<String>("pass").cloned(),
     };
 
-    run_engine(engine_config, logger)
+    run_engine(engine_config)
 }
 
 fn main() {
     std::process::exit(main_process());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_spec_with_modules() {
+        let (level, modules) =
+            parse_log_spec("warn, camilladsp::wasapi_backend=trace , tungstenite=off").unwrap();
+        assert_eq!(level, LevelFilter::Warn);
+        assert_eq!(
+            modules,
+            vec![
+                ("camilladsp::wasapi_backend".to_string(), LevelFilter::Trace),
+                ("tungstenite".to_string(), LevelFilter::Off),
+            ]
+        );
+    }
+
+    #[test]
+    fn log_spec_defaults_to_info() {
+        let (level, modules) = parse_log_spec("camilladsp::filters=debug").unwrap();
+        assert_eq!(level, LevelFilter::Info);
+        assert_eq!(modules.len(), 1);
+    }
+
+    #[test]
+    fn log_spec_rejects_bad_levels() {
+        assert!(parse_log_spec("loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters=loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters").is_err());
+    }
 }
