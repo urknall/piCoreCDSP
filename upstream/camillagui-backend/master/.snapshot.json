@@ -2,8 +2,8 @@
   "source_id": "camillagui-backend-master",
   "repo": "HEnquist/camillagui-backend",
   "ref": "master",
-  "sha": "4cf1e4188aebaaf305bf6f462e96fbed4b238808",
-  "fetched_at": "2026-08-17T07:11:21.631476+00:00",
+  "sha": "25db4905a4dd47e7490910ca0f70903a14daff68",
+  "fetched_at": "2026-12-28T03:10:15.597432+00:00",
   "files": [
     "README.md",
     "backend/__init__.py",

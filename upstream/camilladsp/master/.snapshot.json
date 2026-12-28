@@ -2,8 +2,8 @@
   "source_id": "camilladsp-master",
   "repo": "HEnquist/camilladsp",
   "ref": "master",
-  "sha": "05e9cfcdf43c0dfe078ed3feb8af4c8bd701fd74",
-  "fetched_at": "2026-08-17T07:11:05.392013+00:00",
+  "sha": "4378c9d0973b8fffbc95bc2d0e37c0807a44ed48",
+  "fetched_at": "2026-12-28T03:10:06.401186+00:00",
   "files": [
     "CHANGELOG.md",
     "Cargo.toml",
