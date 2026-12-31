@@ -2,10 +2,9 @@
 """
 piCoreCDSP v2 — Upstream Removal Candidate Checker (roadmap §66, Gate 14)
 
-Compares current probe results against previous results stored in
-upstream/status.json.  When a capability probe flips FAIL→PASS, it emits
-the information needed for the upstream-removal-check.yml workflow to open
-a GitHub issue.
+Compares exploratory diagnostics against previous results stored in
+upstream/status.json. Automatic removal candidates are disabled: the current
+diagnostics do not verify the full removal criteria.
 
 Usage:
     python3 scripts/upstream_removal_check.py \\
@@ -183,7 +182,11 @@ def main() -> None:
 
     flipped = find_flip_to_pass(previous, current)
 
-    candidates = [build_removal_candidate(k, capabilities) for k in flipped]
+    # Existing diagnostics do not validate the full removal criteria. Do not
+    # create deletion candidates until dedicated, reviewed tests exist.
+    candidates = []
+    if flipped:
+        print("Diagnostic transitions detected; automatic removal candidates are disabled.")
 
     Path(args.output).write_text(json.dumps(candidates, indent=2))
     print(f"Removal candidates: {len(candidates)}")

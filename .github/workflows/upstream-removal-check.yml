@@ -21,6 +21,8 @@ permissions:
 
 jobs:
   removal-check:
+    # Never promote artifacts from pull-request code into default-branch state.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_branch == github.event.repository.default_branch && github.event.workflow_run.head_repository.full_name == github.repository)
     name: FAIL→PASS capability flip detector
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -123,7 +125,7 @@ jobs:
         run: |
           echo "## Upstream Removal Check" >> "$GITHUB_STEP_SUMMARY"
           if [ ! -f /tmp/removal-candidates.json ]; then
-            echo "_No probe results available._" >> "$GITHUB_STEP_SUMMARY"
+            echo "_No probe results available; monitoring is incomplete._" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           python3 - << 'PYEOF'
@@ -133,7 +135,7 @@ jobs:
               __import__("os").environ["GITHUB_STEP_SUMMARY"], "a"
           )
           if not candidates:
-              print("No FAIL→PASS flips detected.", file=summary_file)
+              print("Automatic removal-candidate detection is disabled; diagnostics do not validate removal criteria.", file=summary_file)
           else:
               print(
                   f"\n**{len(candidates)} removal candidate(s) detected:**\n",

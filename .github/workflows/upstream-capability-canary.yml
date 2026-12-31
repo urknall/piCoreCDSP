@@ -4,7 +4,7 @@
 # upstream-sync PRs.  Feeds results into the removal-check workflow.
 #
 # This workflow is NON-BLOCKING — it never gates a release merge.
-# All jobs use continue-on-error: true.
+# Diagnostic job failures are visible; this workflow does not gate releases.
 #
 # Probe scope (roadmap §63):
 #   CamillaDSP: WebSocket contract, GetConfig, GetPreviousConfig, ConfigFilePath,
@@ -36,25 +36,22 @@ jobs:
   probe-camilladsp:
     name: "CamillaDSP capability probe @ ${{ matrix.branch }}"
     runs-on: ubuntu-latest
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         branch:
           - master
-          - next4.2.0
           - next5
     steps:
       - uses: actions/checkout@v5
 
       - name: Checkout CamillaDSP ${{ matrix.branch }}
         id: clone
-        continue-on-error: true
         uses: actions/checkout@v5
         with:
           repository: HEnquist/camilladsp
           ref: ${{ matrix.branch }}
-          path: /tmp/camilladsp-src
+          path: camilladsp-src
 
       - name: Install ALSA headers + Python deps
         run: |
@@ -65,26 +62,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "/tmp/camilladsp-src -> target"
+          workspaces: "camilladsp-src -> target"
 
       - name: Build CamillaDSP ${{ matrix.branch }}
         id: build
-        continue-on-error: true
-        working-directory: /tmp/camilladsp-src
-        run: cargo build --release 2>&1 | tail -5
+        working-directory: camilladsp-src
+        run: cargo build --release
 
       - name: Run capability probes
         id: probe
-        continue-on-error: true
         env:
-          CAMILLA_BINARY: /tmp/camilladsp-src/target/release/camilladsp
+          CAMILLA_BINARY: ${{ github.workspace }}/camilladsp-src/target/release/camilladsp
           CAMILLA_BRANCH: ${{ matrix.branch }}
           RESULTS_FILE: /tmp/probe-results-${{ matrix.branch }}.json
         run: |
           if [ ! -f "$CAMILLA_BINARY" ]; then
             echo "Binary not available — skipping probes for ${{ matrix.branch }}"
             echo '{"branch":"${{ matrix.branch }}","probes":[]}' > "$RESULTS_FILE"
-            exit 0
+            exit 1
           fi
           python3 probes/probe_camilla_capabilities.py \
             --binary       "$CAMILLA_BINARY" \
@@ -93,6 +88,7 @@ jobs:
             --output       "$RESULTS_FILE"
 
       - name: Summarise probe results
+        if: always()
         continue-on-error: true
         run: |
           RESULTS="/tmp/probe-results-${{ matrix.branch }}.json"
@@ -106,6 +102,7 @@ jobs:
           fi
 
       - name: Upload probe results
+        if: always()
         uses: actions/upload-artifact@v6
         continue-on-error: true
         with:

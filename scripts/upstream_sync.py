@@ -108,11 +108,18 @@ def fetch_file(repo: str, path: str, sha: str, token: str) -> bytes | None:
     return content.encode()
 
 
-def list_tree(repo: str, sha: str, token: str) -> list[str]:
+def list_tree(repo: str, sha: str, token: str, patterns: list[str] | None = None) -> list[str]:
     """Return all file paths in the tree (non-recursive for large repos)."""
     data = gh_request(f"repos/{repo}/git/trees/{sha}?recursive=1", token)
-    if data is None or data.get("truncated"):
-        return []
+    if data is None:
+        raise RuntimeError(f"GitHub returned no tree for {repo}@{sha[:12]}")
+    if data.get("truncated"):
+        # Large repositories such as Linux exceed GitHub recursive-tree limits.
+        # Exact paths can still be fetched at the resolved SHA using Contents.
+        if patterns and all(not any(c in path for c in "*?[") for path in patterns):
+            print(f"  Tree truncated for {repo}; fetching exact manifest paths directly.", flush=True)
+            return list(patterns)
+        raise RuntimeError(f"GitHub tree truncated for {repo}@{sha[:12]}; glob snapshot incomplete")
     return [item["path"] for item in data.get("tree", []) if item["type"] == "blob"]
 
 
@@ -161,7 +168,7 @@ def sync_source(
 
     print(f"  [{src_id}] SHA = {sha[:12]}", flush=True)
     print(f"  [{src_id}] Listing tree ...", flush=True)
-    all_paths = list_tree(repo, sha, token)
+    all_paths = list_tree(repo, sha, token, patterns)
     matched = match_paths(all_paths, patterns)
     print(f"  [{src_id}] {len(matched)} files matched ({len(all_paths)} total)", flush=True)
 
@@ -176,7 +183,7 @@ def sync_source(
 
         content = fetch_file(repo, file_path, sha, token)
         if content is None:
-            continue
+            raise RuntimeError(f"Could not fetch {repo}:{file_path}@{sha[:12]}")
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         existing = dest.read_bytes() if dest.exists() else None

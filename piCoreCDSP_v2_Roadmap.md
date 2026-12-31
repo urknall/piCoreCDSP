@@ -1,5 +1,7 @@
 # piCoreCDSP v2 — CamillaDSP-Native Architecture Roadmap
 
+> **Current status (2026-12-31):** This document records architectural intent, not verified present behavior or current upstream releases. See [docs/STATUS.md](docs/STATUS.md) and the evidence note in [ROADMAP_CHECKLIST_v2.md](ROADMAP_CHECKLIST_v2.md). Hardware validation and the final production stack remain open.
+
 **Status:** Active (v2) — this is the current source of truth. It supersedes `piCoreDSP_Dual_Backend_Roadmap.md` (v1,
 dual-backend `aloop`/`ioplug` architecture). Per Gate 0 of `ROADMAP_CHECKLIST_v2.md`, that file and the v1 source
 tree have been removed from `main`'s working copy; they remain reachable via the `v1-final` tag / `v1-archive`
