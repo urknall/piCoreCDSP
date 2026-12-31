@@ -87,5 +87,13 @@
       "error": null
     }
   },
-  "probe_results": {}
+  "probe_results": {
+    "diagnostic_aloop_module": "FAIL",
+    "_startup": "ERROR",
+    "diagnostic_subscribe_state": "FAIL",
+    "diagnostic_previous_config": "PASS",
+    "diagnostic_config_path_stability": "PASS",
+    "diagnostic_set_config_value": "PASS",
+    "diagnostic_samplerate_token": "ERROR"
+  }
 }
