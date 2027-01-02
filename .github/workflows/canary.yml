@@ -35,7 +35,6 @@ jobs:
       matrix:
         branch:
           - master      # current stable
-          - next4.2.0   # upcoming 4.2 series
           - next5       # CamillaDSP 5 canary
     steps:
       - uses: actions/checkout@v5
@@ -49,7 +48,7 @@ jobs:
         with:
           repository: HEnquist/camilladsp
           ref: ${{ matrix.branch }}
-          path: /tmp/camilladsp-src
+          path: camilladsp-src
 
       - name: Install ALSA headers + Python deps
         run: |
@@ -60,15 +59,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "/tmp/camilladsp-src -> target"
+          workspaces: "camilladsp-src -> target"
 
       # Build with websocket support.  We don't need functional audio hardware;
       # the WebSocket server starts regardless of whether audio playback succeeds.
       - name: Build CamillaDSP ${{ matrix.branch }}
         id: build-camilla
         continue-on-error: true
-        working-directory: /tmp/camilladsp-src
-        run: cargo build --release 2>&1 | tail -5
+        working-directory: camilladsp-src
+        run: cargo build --release
 
       # Run the capability probe script.  It starts CamillaDSP, exercises the
       # WebSocket API, and writes a JSON result file.  Audio errors are expected
@@ -77,7 +76,7 @@ jobs:
         id: run-probes
         continue-on-error: true
         env:
-          CAMILLA_BINARY: /tmp/camilladsp-src/target/release/camilladsp
+          CAMILLA_BINARY: ${{ github.workspace }}/camilladsp-src/target/release/camilladsp
           CAMILLA_BRANCH: ${{ matrix.branch }}
           CAPABILITIES_FILE: upstream/capabilities.yml
           RESULTS_FILE: /tmp/probe-results-${{ matrix.branch }}.json
@@ -85,7 +84,7 @@ jobs:
           if [ ! -f "$CAMILLA_BINARY" ]; then
             echo "Binary not built — skipping probes for ${{ matrix.branch }}" \
               >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            exit 1
           fi
           python3 probes/probe_camilla_capabilities.py \
             --binary "$CAMILLA_BINARY" \

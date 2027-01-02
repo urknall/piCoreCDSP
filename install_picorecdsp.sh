@@ -6,7 +6,8 @@
 # Architecture:
 #   - audio path: Producer → pcm.camilladsp → snd-aloop → CamillaDSP → DAC
 #   - piCoreCDSP is a single Rust daemon that monitors snd-aloop and drives
-#     the CamillaDSP WebSocket control API; no Python/pyalsa dependency.
+#     the CamillaDSP WebSocket control API; the daemon has no Python/pyalsa
+#     dependency. The CamillaGUI bundle includes its own Python environment.
 #   - CamillaDSP and CamillaGUI are downloaded from their official GitHub
 #     releases; no build toolchain is required on the piCorePlayer device.
 #

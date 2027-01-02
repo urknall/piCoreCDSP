@@ -54,12 +54,10 @@ def main() -> None:
 
     print(f"\n**Summary:** {passed} passed · {failed} failed · {other} skipped/error")
 
-    if failed > 0:
-        print(
-            "\n> ℹ️ FAIL means the capability is not yet available upstream — "
-            "this is expected while local workarounds are active.  A FAIL→PASS "
-            "transition means the workaround can be reviewed for deletion."
-        )
+    print(
+        "\n> These are exploratory diagnostics, not removal-criteria tests. "
+        "PASS or FAIL requires manual interpretation; ERROR means the test could not run."
+    )
 
 
 if __name__ == "__main__":

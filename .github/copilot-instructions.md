@@ -9,9 +9,9 @@ The following files are the authoritative reference for all **new** work in this
   monitoring strategy.
 - [`ROADMAP_CHECKLIST_v2.md`](../ROADMAP_CHECKLIST_v2.md) — the gated checklist tracking progress on each v2
   roadmap item.
-- [`docs/new plan/piCoreCDSP_v2_complete_roadmap(1).md`](../docs/new%20plan/piCoreCDSP_v2_complete_roadmap%281%29.md)
-  — the original uploaded plan the roadmap above formalizes; consult it if a roadmap section needs more detail
-  than the condensed version provides.
+- [`docs/STATUS.md`](../docs/STATUS.md) — current implementation status, evidence limits, and open hardware work.
+
+The original uploaded plan referenced by older documentation is not present in this checkout.
 
 `piCoreDSP_Dual_Backend_Roadmap.md` and `ROADMAP_CHECKLIST.md` described the **superseded v1** dual-backend
 (`snd-aloop` + custom `ioplug`) architecture. Per Gate 0 of `ROADMAP_CHECKLIST_v2.md`, the v1 source tree, its

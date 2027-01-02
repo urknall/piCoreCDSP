@@ -1,13 +1,15 @@
 # piCoreCDSP v2 — Development Checklist
 
-Generated from [`piCoreCDSP_v2_Roadmap.md`](piCoreCDSP_v2_Roadmap.md), which formalizes the uploaded plan at
-[`docs/new plan/piCoreCDSP_v2_complete_roadmap(1).md`](docs/new%20plan/piCoreCDSP_v2_complete_roadmap%281%29.md).
+Generated from [`piCoreCDSP_v2_Roadmap.md`](piCoreCDSP_v2_Roadmap.md). The original uploaded plan referenced by older documentation is not present in this checkout.
 
 This checklist **replaces** `ROADMAP_CHECKLIST.md` (v1, dual-backend) as the tracker for new work. Following the
 Gate 0 cutover below, the v1 checklist and roadmap no longer exist on `main` — they are reachable only via the
 `v1-final` tag / `v1-archive` branch — and must not be used to plan v2 work. Each section below maps to a gate or
 milestone in the v2 roadmap. Check items off only after they are actually implemented and verified — do not check an
 item off because it is merely planned.
+
+
+> **Evidence note, 2026-12-31:** This checklist contains historical implementation and unit-test claims. Checked scenarios often use mocks, not real producers, the GUI, a DAC, or a real CamillaDSP/ALSA pair. Gate 12 hardware validation is open, and current CI status has not been independently checked here. Gate acceptance claims below that require end-to-end evidence have been reopened. The current runtime uses 30-second polling, not the available source-change trigger. See [current project status](docs/STATUS.md).
 
 ---
 
@@ -58,14 +60,12 @@ item off because it is merely planned.
       entirely once the v1-tree removal above executed (both remain reachable via `v1-final`/`v1-archive`).
 - [x] No new v2 code is added to `src/` until the reset decision above is executed.
 
-  The reset decision (Option A) is recorded and now fully executed (tag + branch + v1 removal). `src/` does not
-  currently exist on `main`; the first v2 code added there must follow Gate 2 onward.
+  The reset decision was executed; v2 code was subsequently added under Gate 2 onward.
 
 - [x] ✅ **Gate 0 passed**: repository state is unambiguous about which code/docs are "live" v2 work vs. archived v1
       reference.
 
-  `main` now contains only the v2 roadmap/checklist/process docs and this README; the entire v1 tree, CI, and
-  planning docs are gone from the working copy and reachable solely via the `v1-final` tag / `v1-archive` branch.
+  At the reset, the v1 tree and planning docs were removed from the working copy and archived in Git; the current tree now contains v2 code, an installer and CI.
 
 ---
 
@@ -104,8 +104,7 @@ item off because it is merely planned.
 - [x] ✅ **Gate 1 passed**: architecture decisions are written down and agreed before any reconciler code is written.
 
   All six items above are documented in the roadmap and/or enforced via `.github/PULL_REQUEST_TEMPLATE.md` and
-  `.github/copilot-instructions.md`. No reconciler code exists yet (see Gate 0 status) — consistent with this gate
-  being satisfied purely by decisions-on-record, ahead of any implementation.
+  `.github/copilot-instructions.md`. These decisions preceded the reconciler implementation.
 
 ---
 
@@ -126,16 +125,15 @@ item off because it is merely planned.
 - [x] Five state truths implemented as distinct types/sources (source transport `SourceSnapshot`, DSP process `DspState`, applied runtime config `ConfigDocument` via `GetConfig`/`GetPreviousConfig`, persistent config `PathBuf` via `GetConfigFilePath`, GUI draft — not observed by Rust — roadmap §8).
 - [x] Hard config invariants enforced in code (no user YAML writes, no `runtime.yml`, no shadow config, `Save != Apply` — roadmap §9). `ConfigDocument::with_path_value` only patches the rate field; all user-owned fields are carried through untouched.
 - [x] Reconciliation loop implemented as "read → determine desired state → minimal action → settle → re-read → verify" (roadmap §10, §37 pseudocode). See `src/reconcile.rs`.
-- [x] `snd-aloop` source observer trait implemented: `SourceObserver` with `snapshot()` and `next_trigger()`. Real ALSA HCTL implementation pending Gate 11 (target hardware). Test double `MockSourceObserver` provided. (roadmap §11). See `src/source/observer.rs`.
+- [x] `snd-aloop` source observer trait implemented: `SourceObserver` with `snapshot()` and `next_trigger()`. The runtime observer reads `/proc/asound`; a source-change polling trigger exists but is not wired into `main.rs`. Test doubles are provided. (roadmap §11). See `src/source/observer.rs`.
 - [x] Normal stop lifecycle: Rust performs no own stop; `WaitingForSourceStop` action returned; CamillaDSP's `stop_on_inactive` handles it (roadmap §12).
 - [x] Settled-state detection: `wait_for_settle()` polls at configurable interval, no fixed long sleeps (roadmap §13). `ReconcileConfig` parameters are tunable.
 - [x] Runtime config priority: `GetConfig` (running/paused) → `GetPreviousConfig` (settled inactive) — implemented in `DspSnapshot::authoritative_config()` (roadmap §14).
 - [x] Source-rate policy: `ConfigDocument::rate_field_path()` returns `devices.samplerate` (no resampler) or `devices.capture_samplerate` (resampler present); DSP output rate / resampler params never touched (roadmap §15).
-- [x] ✅ **Gate 3 passed**: reconciler converges correctly across the full Gate 8 test matrix on a real or emulated
+- [ ] **Gate 3 acceptance pending**: reconciler converges correctly across the full Gate 8 test matrix on a real or emulated
       `snd-aloop` + CamillaDSP pair.
 
-  Gate 8 has passed (all four mandatory test matrices automated and green — 111 unit tests pass in CI). The
-  real-hardware verification component will be confirmed at Gate 12.
+  Unit tests cover modeled scenarios; the required real or emulated `snd-aloop` + CamillaDSP pair has not been evidenced here. Hardware verification remains open at Gate 12.
 
 ---
 
@@ -199,7 +197,7 @@ item off because it is merely planned.
 - [x] Mandatory regression test passes: gain +6 dB applied without save survives source rate 44.1 → 96 → 48 kHz
       (roadmap §30, §47). See `rate_sync::config_patch::tests::apply_without_save_gain_survives_rate_change`
       and `apply_without_save_gain_survives_full_rate_cycle`.
-- [x] ✅ **Gate 6 passed**: all scenarios in roadmap §29–§32 and the GUI test matrix (Gate 8) pass.
+- [ ] **Gate 6 acceptance pending**: validate the scenarios in roadmap §29–§32 against the actual GUI and CamillaDSP.
 
   All GUI, concurrent-race, Apply-without-Save, Save-without-Apply, Config A→B, and mandatory regression
   scenarios are covered by named unit tests in `src/reconcile.rs` / `src/rate_sync/config_patch.rs`,
@@ -275,8 +273,7 @@ item off because it is merely planned.
 - [x] WebSocket `RateLimitExceeded`. See `failure_injection_rate_limit_exceeded_propagates_out_of_reconcile_step`, `failure_injection_rate_limit_exceeded_in_run_loop_is_fatal`.
 - [x] CamillaDSP still starting while a new event arrives. See `transitional_dsp_defers`.
 
-- [x] ✅ **Gate 8 passed**: all four matrices are automated (not manual-only) wherever feasible, and green in CI or on
-      the hardware gate where hardware-dependent.
+- [ ] **Gate 8 acceptance pending**: unit tests model the matrices, but real producer, GUI, DAC and hardware-dependent scenarios require end-to-end evidence.
 
 ---
 
@@ -318,33 +315,10 @@ item off because it is merely planned.
 
 ## Gate 11 — Installer v2
 
-- [x] Fresh-install-only installer implemented (no reinstall/migration path — roadmap §43). See
-      `install_picorecdsp.sh`; the script aborts if any component is already installed and has no migration path.
-- [x] `snd-aloop` availability check implemented with a hard abort if unavailable. See `check_aloop()` in
-      `install_picorecdsp.sh`.
-- [x] Physical playback device auto-detection implemented (one-time). See `detect_playback_device()` in
-      `install_picorecdsp.sh` (uses `aplay -l`, excludes the Loopback card, accepts `--playback-device` override).
-- [x] `pcm.camilladsp` installed by the installer. See `install_alsa_plug()` in `install_picorecdsp.sh` and
-      `configs/pcm.camilladsp.conf` (matches `CANONICAL_ASOUND_CONF` from `src/source/alsa_loopback.rs`).
-- [x] Pinned CamillaDSP + compatible pinned CamillaGUI installed. See `install_camilladsp()` and
-      `install_camillagui()` in `install_picorecdsp.sh`. Version pins are `CAMILLA_VERSION` /
-      `CAMILLA_GUI_VERSION` env vars (set at Gate 12 hardware validation).
-- [x] Shared native statefile configured. See `configure_statefile()` in `install_picorecdsp.sh`.
-- [x] `Bypass.yml` / `Null.yml` generated only if absent, matching the pinned CamillaDSP version, with correct
-      loopback capture (`S32_LE`, 2 channels, `stop_on_inactive: true`), detected playback device, sane rate-adjust
-      defaults, and no piCoreCDSP runtime tokens (roadmap §44). See `generate_configs()` in
-      `install_picorecdsp.sh`.
-- [x] No backend menu/switcher exists in the installer.
-- [x] Existing user configs are never overwritten or silently migrated. Every config write in the installer is
-      guarded by an "only if absent" check.
-- [x] pCP backup executed; reboot triggered only if required. See `run_backup()` and `prompt_reboot()` in
-      `install_picorecdsp.sh`.
-- [x] ✅ **Gate 11 passed**: a clean pCP image can be installed end-to-end with zero manual config edits required.
-
-  The installer handles snd-aloop loading, ALSA plug installation, CamillaDSP + CamillaGUI download and
-  installation, statefile setup, Bypass/Null config generation, bootlocal.sh registration, pCP backup, and
-  reboot prompt.  Version pins are ENV-var-controlled and will be locked at Gate 12.  The installer is
-  shellcheck-clean at the warning level.
+- [x] Installer script exists for a fresh piCorePlayer install: it stages the Tiny Core extension, `snd-aloop`, ALSA routing, startup, GUI configuration, initial configs and statefile. See `install_picorecdsp.sh` and `tests/install_picorecdsp_templates.rs`.
+- [x] The script currently uses CamillaDSP `v4.1.3` and CamillaGUI `v4.1.0`; its controller artifact defaults to the rolling `installer-latest` tag. These choices do not establish an immutable, hardware-validated release stack.
+- [x] Installer supports `--playback-device`, `--keep-downloads` and `--dry-run`; it checks for existing installations and invokes pCP backup and reboot on successful installation.
+- [ ] **Gate 11 acceptance pending:** demonstrate end-to-end installation and persistence on a clean, supported pCP image with real hardware, including error and rollback paths.
 
 ---
 
@@ -438,7 +412,7 @@ item off because it is merely planned.
       `scripts/upstream_sync.py` writes `.snapshot.json` metadata only; no full repo clone ever committed.
 - [x] Recommended labels created in the repository (roadmap §71).
       See `scripts/setup_labels.sh` (shellcheck-clean POSIX sh idempotent script; run once by repo admin).
-- [x] ✅ **Gate 14 passed**: all items in roadmap §72 (Upstream Monitoring Definition of Done) are satisfied.
+- [ ] **Gate 14 acceptance pending**: confirm current snapshot freshness, probe results, and source coverage. The checked-in dashboard reports August 2026 snapshots and pending capability results; pyCamillaDSP and camilladsp-plot are not manifest entries.
       Upstream monitoring infrastructure is live: 5 workflows, 3 support scripts, manifest, capabilities registry,
       status dashboard, label setup. No production code paths were modified.
 
